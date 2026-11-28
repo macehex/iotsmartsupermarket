@@ -8,14 +8,14 @@
  * except the ThingSpeak key) to turn a Wokwi project into another node.
  *
  * Topic scheme (every node subscribes to its own topic AND all its ancestors):
- *   <BASE_TOPIC>/cmd      commands in   (e.g. 20236043supermaket/product/meats/cmd)
+ *   <BASE_TOPIC>/cmd      commands in   (e.g. 20236043supermarket/product/meats/cmd)
  *   <BASE_TOPIC>/status   status out    (retained, with last-will "online":false)
  *
- * Example for the beef tag (BASE_TOPIC = 20236043supermaket/product/meats/beef):
+ * Example for the beef tag (BASE_TOPIC = 20236043supermarket/product/meats/beef):
  *   subscribes to  .../product/meats/beef/cmd   (only beef)
  *                  .../product/meats/cmd        (all meats)
  *                  .../product/cmd              (all products)
- *                  20236043supermaket/cmd       (everything)
+ *                  20236043supermarket/cmd       (everything)
  *
  * Commands (payload text):
  *   price tag : "price -20%"  "price +5%"  "price set 12.50"  "reset"
@@ -30,7 +30,7 @@
 #include <PubSubClient.h>
 
 
-#define ROOT_TOPIC    "20236043supermaket"
+#define ROOT_TOPIC    "20236043supermarket"
 
 #if DEVICE_TYPE == DEV_PRICE_TAG
   // Pick the product this tag represents (default prices are placeholders - edit freely).
