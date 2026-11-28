@@ -6,7 +6,7 @@
 #define DEV_FREEZER   3
 #define DEV_LIGHT     4
 
-#define DEVICE_TYPE DEV_PRICE_TAG
+#define DEVICE_TYPE DEV_FRIDGE
 
 #if DEVICE_TYPE == DEV_PRICE_TAG
     #define HAS_EPAPER

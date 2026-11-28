@@ -40,7 +40,7 @@
   #define PROD_CHICKEN    2
   #define PROD_BELLPEPPER 3
   #define PROD_CARROTS    4
-  #define PRODUCT         PROD_BEEF
+  #define PRODUCT         PROD_CHICKEN
 
   #if PRODUCT == PROD_BEEF
     #define DEVICE_NAME          "beef"
@@ -78,7 +78,7 @@
   #define DEVICE_NAME          "fridge01"
   #define BASE_TOPIC           ROOT_TOPIC "/appliances/fridges/fridge01"
   #define DEFAULT_SETPOINT_C   4.0f
-  #define TS_FIELD             1              // fridge has its own ThingSpeak channel
+  #define TS_FIELD             1              
   #define TS_SLOT              0
   #define HAS_THERMOSTAT
   #define HAS_LCD
@@ -87,7 +87,7 @@
   #define DEVICE_NAME          "freezer01"
   #define BASE_TOPIC           ROOT_TOPIC "/appliances/freezers/freezer01"
   #define DEFAULT_SETPOINT_C   -18.0f
-  #define TS_FIELD             1              // freezer has its own ThingSpeak channel
+  #define TS_FIELD             2              
   #define TS_SLOT              0
   #define HAS_THERMOSTAT
   #define HAS_LCD
@@ -110,11 +110,28 @@
 #define MQTT_HOST      "broker.hivemq.com"
 #define MQTT_PORT      1883
 
-// ThingSpeak: leave empty until you have a channel. Empty key = posting is skipped.
-// Use one channel per node (free tier allows ~1 update per 15 s per channel).
-static const char TS_API_KEY[] = "5OUB68F3F80CUB64";                       // <-- Write API key
-static const char TS_URL[]     = "http://api.thingspeak.com/update";
-// TS_FIELD (field number) and TS_SLOT (post delay slot) are set per device above.
+
+// ================= THINGSPEAK CONFIG =================
+
+#define TS_URL "http://api.thingspeak.com/update"
+
+#if DEVICE_TYPE == DEV_PRICE_TAG
+
+// Price channel
+static const char TS_API_KEY[] = "5OUB68F3F80CUB64";
+
+#elif DEVICE_TYPE == DEV_FRIDGE
+
+// Temperature channel
+static const char TS_API_KEY[] = "BNCGDVZ683SCIH65";
+
+#elif DEVICE_TYPE == DEV_FREEZER
+
+// Same temperature channel
+static const char TS_API_KEY[] = "BNCGDVZ683SCIH65";
+
+#endif
+
 #define TS_PERIOD_MS      20000                            // how often temperature is sent
 #define TS_MIN_GAP_MS     16000                            // ThingSpeak free-tier limit
 
@@ -144,8 +161,14 @@ static const char TS_URL[]     = "http://api.thingspeak.com/update";
 #ifdef HAS_THERMOSTAT
   #include <DHT.h>
   DHT dht(PIN_DHT, DHT22);
-#endif
 
+  // Refrigerator thermal simulation
+  static float simulatedTempC = 25.0f;
+  static bool simulatedTempInitialized = false;
+
+  #define COOLING_STEP_C  0.25f
+  #define WARMING_FACTOR  0.05f
+#endif
 // ============================================================================
 // Shared state + queues
 // ============================================================================
@@ -331,27 +354,89 @@ static void deviceTick() {
   lastBtn = b;
 #endif
 
+
+
 #ifdef HAS_THERMOSTAT
-  if (now - lastSense >= 2000) {              // DHT22 needs >= 2 s between reads
+  if (now - lastSense >= 2000) {
     lastSense = now;
-    float t = dht.readTemperature();
-    if (!isnan(t)) {
+
+    // Read ambient temperature from DHT22
+    float ambientTemp = dht.readTemperature();
+
+    if (!isnan(ambientTemp)) {
       LOCK();
+
+      // Initialize simulated fridge temperature
+      if (!simulatedTempInitialized) {
+        simulatedTempC = ambientTemp;
+        simulatedTempInitialized = true;
+      }
+
       bool prev = gState.compressorOn;
+
+      // Thermostat hysteresis control
+      if (!gState.compressorOn &&
+          simulatedTempC > gState.setpointC + HYST_C) {
+        gState.compressorOn = true;
+      }
+      else if (gState.compressorOn &&
+               simulatedTempC < gState.setpointC - HYST_C) {
+        gState.compressorOn = false;
+      }
+
+      // Simulate refrigeration
+      if (gState.compressorOn) {
+        simulatedTempC -= COOLING_STEP_C;
+      }
+      else {
+        // Temperature gradually approaches ambient
+        simulatedTempC +=
+            (ambientTemp - simulatedTempC) * WARMING_FACTOR;
+      }
+
+      float t = simulatedTempC;
+      bool on = gState.compressorOn;
+
+      // Update shared state
       gState.tempC = t;
       gState.tempValid = true;
-      if (!gState.compressorOn && t > gState.setpointC + HYST_C)      gState.compressorOn = true;
-      else if (gState.compressorOn && t < gState.setpointC - HYST_C)  gState.compressorOn = false;
-      bool on = gState.compressorOn;
+
       UNLOCK();
-      digitalWrite(PIN_RELAY, (on == RELAY_ACTIVE_HIGH) ? HIGH : LOW);
-      if (on != prev) { Serial.printf("[thermostat] compressor %s at %.1f C\n", on ? "ON" : "OFF", t); queueStatus(); }
-      if (now - lastTs >= TS_PERIOD_MS) { lastTs = now; pushToThingSpeak(t); }
+
+      // Control physical/simulated relay
+      digitalWrite(
+        PIN_RELAY,
+        (on == RELAY_ACTIVE_HIGH) ? HIGH : LOW
+      );
+
+      // Log compressor transitions
+      if (on != prev) {
+        Serial.printf(
+          "[thermostat] compressor %s at %.1f C\n",
+          on ? "ON" : "OFF",
+          t
+        );
+        queueStatus();
+      }
+
+      Serial.printf(
+        "[temperature] ambient: %.1f C | fridge: %.1f C\n",
+        ambientTemp,
+        t
+      );
+
+      // Send temperature to ThingSpeak
+      if (now - lastTs >= TS_PERIOD_MS) {
+        lastTs = now;
+        pushToThingSpeak(t);
+      }
+
     } else {
       Serial.println("[dht] read failed");
     }
   }
 #endif
+
 
   if (now - lastStatus >= STATUS_PERIOD_MS) { lastStatus = now; queueStatus(); }
 }
