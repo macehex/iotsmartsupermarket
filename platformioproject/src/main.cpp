@@ -1,5 +1,8 @@
-#include "eink.h"
 #include "device_config.h"
+
+#if DEVICE_TYPE == DEV_PRICE_TAG
+    #include "eink.h"
+#endif
 /*
  * Supermarket node - universal pub/sub firmware
  * ESP32 + FreeRTOS (Arduino framework) + MQTT + ThingSpeak HTTP POST
@@ -8,8 +11,8 @@
  * except the ThingSpeak key) to turn a Wokwi project into another node.
  *
  * Topic scheme (every node subscribes to its own topic AND all its ancestors):
- *   <BASE_TOPIC>/cmd      commands in   (e.g. 20236043supermarket/product/meats/cmd)
- *   <BASE_TOPIC>/status   status out    (retained, with last-will "online":false)
+ *   <BASE_TOPIC>/cmd      commands in   (e.g. 2023604p3supermarket/product/meats/cmd)
+ *   <BASE_TOPIC>/status   status out    (retpppained, with last-will "online":false)
  *
  * Example for the beef tag (BASE_TOPIC = 20236043supermarket/product/meats/beef):
  *   subscribes to  .../product/meats/beef/cmd   (only beef)
@@ -18,7 +21,7 @@
  *                  20236043supermarket/cmd       (everything)
  *
  * Commands (payload text):
- *   price tag : "price -20%"  "price +5%"  "price set 12.50"  "reset"
+ *   price tag : "pprice -20%"  "price +5%"  "price set 12.50"  "reset"
  *               also accepted: "-20%"  and  "meat -20%" / "beef -50%"
  *               Percentages are always applied to the BASE price (they do not stack).
  *   fridge/freezer : "setpoint 3.5"
@@ -107,7 +110,7 @@
 #define WIFI_PASS      ""
 #define WIFI_CHANNEL   6
 
-#define MQTT_HOST      "broker.hivemq.com"
+#define MQTT_HOST "broker.emqx.io"
 #define MQTT_PORT      1883
 
 
@@ -174,7 +177,7 @@ static const char TS_API_KEY[] = "BNCGDVZ683SCIH65";
 // ============================================================================
 struct Msg {
   char topic[110];
-  char payload[100];
+  char payload[256];   // price_changed JSON is larger than status messages
   bool retain;
 };
 
@@ -244,6 +247,42 @@ static void pushToThingSpeak(float v) {
 #endif
 }
 
+
+#ifdef HAS_EPAPER
+// Publish the event consumed by logging-service/logger.py.
+// command_id is a UUID v4 so the database can safely deduplicate retries.
+static void queuePriceChanged(int oldCents, int newCents) {
+  if (oldCents == newCents) return;
+
+  uint8_t id[16];
+  for (int i = 0; i < 16; ++i) id[i] = (uint8_t)(esp_random() & 0xFF);
+  id[6] = (id[6] & 0x0F) | 0x40;
+  id[8] = (id[8] & 0x3F) | 0x80;
+
+  char commandId[37];
+  snprintf(commandId, sizeof(commandId),
+           "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+           id[0], id[1], id[2], id[3], id[4], id[5], id[6], id[7],
+           id[8], id[9], id[10], id[11], id[12], id[13], id[14], id[15]);
+
+  char topic[110];
+  snprintf(topic, sizeof(topic), "%s/price_changed", BASE_TOPIC);
+
+  char payload[256];
+  snprintf(payload, sizeof(payload),
+           "{\"event\":\"price_changed\",\"product\":\"%s\","
+           "\"old_price\":%d.%02d,\"new_price\":%d.%02d,"
+           "\"sender\":\"%s\",\"command_id\":\"%s\"}",
+           DEVICE_NAME,
+           oldCents / 100, oldCents % 100,
+           newCents / 100, newCents % 100,
+           DEVICE_NAME, commandId);
+
+  enqueueOut(topic, payload, false);
+  Serial.printf("[mqtt] queued price_changed event on %s\n", topic);
+}
+#endif
+
 // ============================================================================
 // Command handling (device logic)
 // ============================================================================
@@ -273,28 +312,38 @@ static void applyPriceCommand(String cmd) {
   if (cmd.startsWith("price")) { cmd.remove(0, 5); cmd.trim(); }
   if (!cmd.length()) return;
 
-  bool changed = false;
+  bool accepted = false;
+  int oldCents;
+  int cents;
   LOCK();
+  oldCents = gState.priceCents;
   if (cmd == "reset") {
     gState.priceCents = gState.baseCents;
-    changed = true;
+    accepted = true;
   } else if (cmd.startsWith("set")) {
     float v = cmd.substring(3).toFloat();
-    if (v > 0) { gState.baseCents = gState.priceCents = (int)lroundf(v * 100.0f); changed = true; }
+    if (v > 0) {
+      gState.baseCents = gState.priceCents = (int)lroundf(v * 100.0f);
+      accepted = true;
+    }
   } else if (cmd.endsWith("%") || cmd[0] == '-' || cmd[0] == '+') {
     float pct = cmd.toFloat();
     long c = lroundf(gState.baseCents * (1.0f + pct / 100.0f));
     gState.priceCents = (int)(c < 0 ? 0 : c);
-    changed = true;
+    accepted = true;
   }
-  int cents = gState.priceCents;
+  cents = gState.priceCents;
   UNLOCK();
 
-  if (changed) {
+  // Publish only when a valid command actually changes the price.
+  if (accepted && cents != oldCents) {
     Serial.printf("[price] now $%d.%02d\n", cents / 100, cents % 100);
     notifyDisplay();
     queueStatus();
     pushToThingSpeak(cents / 100.0f);
+    queuePriceChanged(oldCents, cents);
+  } else if (accepted) {
+    Serial.println("[price] command accepted; price unchanged, no event published");
   }
 }
 #endif
@@ -592,7 +641,7 @@ void setup() {
 #endif
 
   qIn  = xQueueCreate(8, sizeof(Msg));
-  qOut = xQueueCreate(8, sizeof(Msg));
+  qOut = xQueueCreate(16, sizeof(Msg));
 #ifdef USE_THINGSPEAK
   qTs  = xQueueCreate(1, sizeof(float));
 #endif
