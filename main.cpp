@@ -1,8 +1,5 @@
 #include "device_config.h"
 
-#if DEVICE_TYPE == DEV_PRICE_TAG
-    #include "eink.h"
-#endif
 /*
  * Supermarket node - universal pub/sub firmware
  * ESP32 + FreeRTOS (Arduino framework) + MQTT + ThingSpeak HTTP POST
@@ -74,7 +71,8 @@
     #define TS_FIELD             4
     #define TS_SLOT              3
   #endif
-  #define HAS_EPAPER
+  #define HAS_PRICE_TAG
+  #define HAS_LCD
   #define HAS_BUTTON
   #define USE_THINGSPEAK
 #elif DEVICE_TYPE == DEV_FRIDGE
@@ -106,9 +104,8 @@
 // ============================================================================
 // 2. NETWORK / THINGSPEAK SETTINGS
 // ============================================================================
-#define WIFI_SSID      "Wokwi-GUEST"
-#define WIFI_PASS      ""
-#define WIFI_CHANNEL   6
+#define WIFI_SSID      "712ct20b"
+#define WIFI_PASS      "12345678"
 
 #define MQTT_HOST "broker.emqx.io"
 #define MQTT_PORT      1883
@@ -228,7 +225,7 @@ static void enqueueOut(const char* topic, const char* payload, bool retain) {
 static void queueStatus() {
   State s = getState();
   char p[100];
-#if defined(HAS_EPAPER)
+#if defined(HAS_PRICE_TAG)
   snprintf(p, sizeof p, "{\"online\":true,\"price_usd\":%d.%02d}",
            s.priceCents / 100, s.priceCents % 100);
 #elif defined(HAS_THERMOSTAT)
@@ -248,7 +245,7 @@ static void pushToThingSpeak(float v) {
 }
 
 
-#ifdef HAS_EPAPER
+#ifdef HAS_PRICE_TAG
 // Publish the event consumed by logging-service/logger.py.
 // command_id is a UUID v4 so the database can safely deduplicate retries.
 static void queuePriceChanged(int oldCents, int newCents) {
@@ -286,7 +283,7 @@ static void queuePriceChanged(int oldCents, int newCents) {
 // ============================================================================
 // Command handling (device logic)
 // ============================================================================
-#ifdef HAS_EPAPER
+#ifdef HAS_PRICE_TAG
 // "beef", "meat", "product" ... true if the word appears in this node's topic path
 static bool matchesTarget(const String& word) {
   String path = String(BASE_TOPIC);
@@ -382,7 +379,7 @@ static void applyLightCommand(String cmd) {
 
 static void handleCommand(const char* payload) {
   Serial.printf("[cmd] \"%s\"\n", payload);
-#if defined(HAS_EPAPER)
+#if defined(HAS_PRICE_TAG)
   applyPriceCommand(String(payload));
 #elif defined(HAS_THERMOSTAT)
   applyThermostatCommand(String(payload));
@@ -511,7 +508,11 @@ static void onMqtt(char* topic, byte* data, unsigned int len) {
   memcpy(m.payload, data, n);
   m.payload[n] = 0;
   m.retain = false;
-  xQueueSend(qIn, &m, 0);          // never block inside the MQTT callback
+  if (xQueueSend(qIn, &m, 0) != pdTRUE) {
+    Serial.println("[mqtt] WARNING: command queue full; message dropped");
+  } else {
+    Serial.printf("[mqtt] received topic=%s payload=%s\n", m.topic, m.payload);
+  }
 }
 
 static bool mqttConnect() {
@@ -534,27 +535,43 @@ static bool mqttConnect() {
 // ============================================================================
 static void netTask(void*) {
   WiFi.mode(WIFI_STA);
-  WiFi.begin(WIFI_SSID, WIFI_PASS, WIFI_CHANNEL);
-  while (WiFi.status() != WL_CONNECTED) vTaskDelay(pdMS_TO_TICKS(200));
-  Serial.printf("[wifi] connected, IP %s\n", WiFi.localIP().toString().c_str());
-
+  WiFi.setSleep(false);
   mqtt.setServer(MQTT_HOST, MQTT_PORT);
   mqtt.setCallback(onMqtt);
   mqtt.setBufferSize(512);
 
   for (;;) {
+    if (WiFi.status() != WL_CONNECTED) {
+      if (mqtt.connected()) mqtt.disconnect();
+      Serial.printf("[wifi] connecting to %s ...\n", WIFI_SSID);
+      WiFi.begin(WIFI_SSID, WIFI_PASS); // use AP-selected channel; do not force Wokwi channel 6
+      uint32_t started = millis();
+      while (WiFi.status() != WL_CONNECTED && millis() - started < 15000) {
+        vTaskDelay(pdMS_TO_TICKS(250));
+      }
+      if (WiFi.status() != WL_CONNECTED) {
+        Serial.printf("[wifi] connection timeout, status=%d; retrying\n", (int)WiFi.status());
+        vTaskDelay(pdMS_TO_TICKS(3000));
+        continue;
+      }
+      Serial.printf("[wifi] connected, IP %s\n", WiFi.localIP().toString().c_str());
+    }
+
     if (!mqtt.connected()) {
-#ifdef HAS_EPAPER
+#ifdef HAS_PRICE_TAG
       digitalWrite(PIN_LED, LOW);
 #endif
       if (!mqttConnect()) { vTaskDelay(pdMS_TO_TICKS(3000)); continue; }
     }
-#ifdef HAS_EPAPER
-    digitalWrite(PIN_LED, HIGH);          // status LED: lit = connected to broker
+#ifdef HAS_PRICE_TAG
+    digitalWrite(PIN_LED, HIGH); // LED on = MQTT connected
 #endif
     mqtt.loop();
     Msg m;
-    while (xQueueReceive(qOut, &m, 0) == pdTRUE) mqtt.publish(m.topic, m.payload, m.retain);
+    while (xQueueReceive(qOut, &m, 0) == pdTRUE) {
+      bool ok = mqtt.publish(m.topic, m.payload, m.retain);
+      Serial.printf("[mqtt] publish %s: %s\n", ok ? "OK" : "FAILED", m.topic);
+    }
     vTaskDelay(pdMS_TO_TICKS(20));
   }
 }
@@ -568,38 +585,51 @@ static void logicTask(void*) {
 }
 
 #if defined(HAS_EPAPER) || defined(HAS_LCD)
+
 static void displayTask(void*) {
-#ifdef HAS_EPAPER
-  einkInit();                             // eink.ino
-  bool first = true;
-#endif
+
 #ifdef HAS_LCD
   Wire.begin(LCD_SDA, LCD_SCL);
   lcd.init();
   lcd.backlight();
+  lcd.clear();
+
+  Serial.println("[LCD] initialized");
 #endif
+
   for (;;) {
     uint32_t n = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));
     State s = getState();
-#ifdef HAS_EPAPER
-    if (first || n > 0) {                 // e-ink is slow: redraw only when the price changed
-      first = false;
-      einkShowPrice(TAG_LABEL, s.priceCents, s.baseCents);   // eink.ino
-    }
-#endif
+
 #ifdef HAS_LCD
-    char l0[24], l1[24], row[24];
-    if (s.tempValid) snprintf(l0, sizeof l0, "Temp: %6.1f C", s.tempC);
-    else             snprintf(l0, sizeof l0, "Temp:   --.- C");
-    snprintf(l1, sizeof l1, "Set:%5.1f %s", s.setpointC, s.compressorOn ? "COOL" : "IDLE");
-    snprintf(row, sizeof row, "%-16s", l0);
-    lcd.setCursor(0, 0); lcd.print(row);
-    snprintf(row, sizeof row, "%-16s", l1);
-    lcd.setCursor(0, 1); lcd.print(row);
+#ifdef HAS_PRICE_TAG
+    char productRow[17] = {0};
+    char priceRow[17] = {0};
+
+    snprintf(productRow, sizeof(productRow),
+             "%-16.16s", TAG_LABEL);
+
+    snprintf(priceRow, sizeof(priceRow),
+             "$%d.%02d",
+             s.priceCents / 100,
+             s.priceCents % 100);
+
+    lcd.setCursor(0, 0);
+    lcd.print(productRow);
+
+    lcd.setCursor(0, 1);
+    lcd.print("                ");
+
+    lcd.setCursor(0, 1);
+    lcd.print(priceRow);
+
 #endif
-    (void)n; (void)s;
+#endif
+
+    (void)n;
   }
 }
+
 #endif
 
 #ifdef USE_THINGSPEAK
@@ -668,7 +698,7 @@ void setup() {
   xTaskCreate(tsTask,    "ts",    6144, nullptr, 1, nullptr);
 #endif
 
-#ifdef HAS_EPAPER
+#ifdef HAS_PRICE_TAG
   pushToThingSpeak(DEFAULT_PRICE_CENTS / 100.0f);            // report the default price once
 #endif
 }
