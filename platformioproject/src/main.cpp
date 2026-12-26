@@ -1,11 +1,11 @@
-#include "eink.h"
 #include "device_config.h"
 /*
  * Supermarket node - universal pub/sub firmware
  * ESP32 + FreeRTOS (Arduino framework) + MQTT + ThingSpeak HTTP POST
  *
- * One sketch, four device types. Change DEVICE_TYPE below (and nothing else
- * except the ThingSpeak key) to turn a Wokwi project into another node.
+ * One sketch, four single-role device types plus DEV_COMBO (thermostat + price
+ * tag together on two I2C LCD1602 displays). Change DEVICE_TYPE in
+ * include/device_config.h to turn a Wokwi project into another node.
  *
  * Topic scheme (every node subscribes to its own topic AND all its ancestors):
  *   <BASE_TOPIC>/cmd      commands in   (e.g. 20236043supermarket/product/meats/cmd)
@@ -32,70 +32,68 @@
 
 #define ROOT_TOPIC    "20236043supermarket"
 
-#if DEVICE_TYPE == DEV_PRICE_TAG
-  // Pick the product this tag represents (default prices are placeholders - edit freely).
-  // All four tags share ONE ThingSpeak "prices" channel: TS_FIELD = their field number,
-  // TS_SLOT staggers their posts so simultaneous price changes are not rejected.
-  #define PROD_BEEF       1
-  #define PROD_CHICKEN    2
-  #define PROD_BELLPEPPER 3
-  #define PROD_CARROTS    4
-  #define PRODUCT         PROD_CHICKEN
-
-  #if PRODUCT == PROD_BEEF
-    #define DEVICE_NAME          "beef"
+// --- Price tag settings (used by DEV_PRICE_TAG and DEV_COMBO) ---
+// Pick the product this tag represents (default prices are placeholders - edit freely).
+// All four tags share ONE ThingSpeak "prices" channel: PRICE_TS_FIELD = their field
+// number, PRICE_TS_SLOT staggers their posts so simultaneous changes are not rejected.
+#if defined(HAS_PRICE_TAG)
+  #if PRODUCT_TYPE == PROD_BEEF
+    #define PRICE_DEVICE_NAME    "beef"
     #define TAG_LABEL            "BEEF"
-    #define BASE_TOPIC           ROOT_TOPIC "/product/meats/beef"
+    #define PRICE_BASE_TOPIC     ROOT_TOPIC "/product/meats/beef"
     #define DEFAULT_PRICE_CENTS  999
-    #define TS_FIELD             1
-    #define TS_SLOT              0
-  #elif PRODUCT == PROD_CHICKEN
-    #define DEVICE_NAME          "chicken"
+    #define PRICE_TS_FIELD       1
+    #define PRICE_TS_SLOT        0
+  #elif PRODUCT_TYPE == PROD_CHICKEN
+    #define PRICE_DEVICE_NAME    "chicken"
     #define TAG_LABEL            "CHICKEN"
-    #define BASE_TOPIC           ROOT_TOPIC "/product/meats/chicken"
+    #define PRICE_BASE_TOPIC     ROOT_TOPIC "/product/meats/chicken"
     #define DEFAULT_PRICE_CENTS  599
-    #define TS_FIELD             2
-    #define TS_SLOT              1
-  #elif PRODUCT == PROD_BELLPEPPER
-    #define DEVICE_NAME          "bellpepper"
+    #define PRICE_TS_FIELD       2
+    #define PRICE_TS_SLOT        1
+  #elif PRODUCT_TYPE == PROD_BELLPEPPER
+    #define PRICE_DEVICE_NAME    "bellpepper"
     #define TAG_LABEL            "BELLPEPPER"
-    #define BASE_TOPIC           ROOT_TOPIC "/product/vegetables/bellpepper"
+    #define PRICE_BASE_TOPIC     ROOT_TOPIC "/product/vegetables/bellpepper"
     #define DEFAULT_PRICE_CENTS  299
-    #define TS_FIELD             3
-    #define TS_SLOT              2
-  #elif PRODUCT == PROD_CARROTS
-    #define DEVICE_NAME          "carrots"
+    #define PRICE_TS_FIELD       3
+    #define PRICE_TS_SLOT        2
+  #elif PRODUCT_TYPE == PROD_CARROTS
+    #define PRICE_DEVICE_NAME    "carrots"
     #define TAG_LABEL            "CARROTS"
-    #define BASE_TOPIC           ROOT_TOPIC "/product/vegetables/carrots"
+    #define PRICE_BASE_TOPIC     ROOT_TOPIC "/product/vegetables/carrots"
     #define DEFAULT_PRICE_CENTS  149
-    #define TS_FIELD             4
-    #define TS_SLOT              3
+    #define PRICE_TS_FIELD       4
+    #define PRICE_TS_SLOT        3
+  #else
+    #error "Unknown PRODUCT_TYPE"
   #endif
-  #define HAS_EPAPER
-  #define HAS_BUTTON
-  #define USE_THINGSPEAK
-#elif DEVICE_TYPE == DEV_FRIDGE
+#endif
+
+// --- Thermostat settings (used by DEV_FRIDGE, DEV_FREEZER and DEV_COMBO) ---
+#if DEVICE_TYPE == DEV_FRIDGE
   #define DEVICE_NAME          "fridge01"
-  #define BASE_TOPIC           ROOT_TOPIC "/appliances/fridges/fridge01"
+  #define THERMO_BASE_TOPIC    ROOT_TOPIC "/appliances/fridges/fridge01"
   #define DEFAULT_SETPOINT_C   4.0f
-  #define TS_FIELD             1              
-  #define TS_SLOT              0
-  #define HAS_THERMOSTAT
-  #define HAS_LCD
-  #define USE_THINGSPEAK
+  #define TEMP_TS_FIELD        1
+  #define TEMP_TS_SLOT         0
 #elif DEVICE_TYPE == DEV_FREEZER
   #define DEVICE_NAME          "freezer01"
-  #define BASE_TOPIC           ROOT_TOPIC "/appliances/freezers/freezer01"
+  #define THERMO_BASE_TOPIC    ROOT_TOPIC "/appliances/freezers/freezer01"
   #define DEFAULT_SETPOINT_C   -18.0f
-  #define TS_FIELD             2              
-  #define TS_SLOT              0
-  #define HAS_THERMOSTAT
-  #define HAS_LCD
-  #define USE_THINGSPEAK
+  #define TEMP_TS_FIELD        2
+  #define TEMP_TS_SLOT         0
+#elif DEVICE_TYPE == DEV_COMBO
+  #define DEVICE_NAME          "combo01"
+  #define THERMO_BASE_TOPIC    ROOT_TOPIC "/appliances/fridges/fridge01"
+  #define DEFAULT_SETPOINT_C   4.0f
+  #define TEMP_TS_FIELD        1
+  #define TEMP_TS_SLOT         0
 #elif DEVICE_TYPE == DEV_LIGHT
   #define DEVICE_NAME          "light01"
-  #define BASE_TOPIC           ROOT_TOPIC "/appliances/lights/light01"
-  #define HAS_LIGHT
+  #define LIGHT_BASE_TOPIC     ROOT_TOPIC "/appliances/lights/light01"
+#elif DEVICE_TYPE == DEV_PRICE_TAG
+  #define DEVICE_NAME          PRICE_DEVICE_NAME
 #else
   #error "Unknown DEVICE_TYPE"
 #endif
@@ -103,8 +101,8 @@
 // ============================================================================
 // 2. NETWORK / THINGSPEAK SETTINGS
 // ============================================================================
-#define WIFI_SSID      "Wokwi-GUEST"
-#define WIFI_PASS      ""
+#define WIFI_SSID      "Hust Local"
+#define WIFI_PASS      "frenchisbad"
 #define WIFI_CHANNEL   6
 
 #define MQTT_HOST      "broker.hivemq.com"
@@ -115,21 +113,14 @@
 
 #define TS_URL "http://api.thingspeak.com/update"
 
-#if DEVICE_TYPE == DEV_PRICE_TAG
-
+#if defined(HAS_PRICE_TAG)
 // Price channel
-static const char TS_API_KEY[] = "5OUB68F3F80CUB64";
+static const char PRICE_TS_KEY[] = "5OUB68F3F80CUB64";
+#endif
 
-#elif DEVICE_TYPE == DEV_FRIDGE
-
-// Temperature channel
-static const char TS_API_KEY[] = "BNCGDVZ683SCIH65";
-
-#elif DEVICE_TYPE == DEV_FREEZER
-
-// Same temperature channel
-static const char TS_API_KEY[] = "BNCGDVZ683SCIH65";
-
+#if defined(HAS_THERMOSTAT)
+// Temperature channel (fridge and freezer share it, different fields)
+static const char TEMP_TS_KEY[] = "BNCGDVZ683SCIH65";
 #endif
 
 #define TS_PERIOD_MS      20000                            // how often temperature is sent
@@ -142,9 +133,8 @@ static const char TS_API_KEY[] = "BNCGDVZ683SCIH65";
 #define PIN_BUTTON    27     // price reset (to GND, internal pull-up)
 #define PIN_RELAY     25     // compressor relay
 #define PIN_DHT       13
-#define LCD_SDA       18     // e-paper owns 21/22 (see eink.ino), so the LCD uses 18/19
+#define LCD_SDA       18     // shared I2C bus for both LCD1602 displays
 #define LCD_SCL       19
-// e-paper pins (CS 15, DC 21, RST 22, BUSY 23, CLK 4, DIN 5) are defined in eink.ino
 #define RELAY_ACTIVE_HIGH true
 #define HYST_C        1.0f   // thermostat: ON above setpoint+HYST, OFF below setpoint-HYST
 #define STATUS_PERIOD_MS 15000
@@ -152,11 +142,20 @@ static const char TS_API_KEY[] = "BNCGDVZ683SCIH65";
 // ============================================================================
 // Device-specific libraries
 // ============================================================================
-// E-paper: everything lives in eink.ino (einkInit / einkShowPrice).
-#ifdef HAS_LCD
+// Two I2C LCD1602 displays share SDA=18 / SCL=19:
+//   lcd      (0x27) = temperature / setpoint (unchanged logic)
+//   lcdPrice (0x3F) = product price tag (replaces the e-paper)
+#if defined(HAS_LCD) || defined(HAS_PRICE_TAG)
   #include <Wire.h>
   #include <LiquidCrystal_I2C.h>
-  LiquidCrystal_I2C lcd(0x27, 16, 2);
+#endif
+// LCD objects are created at runtime in displayTask() after an I2C bus scan,
+// so the firmware works with whatever addresses the real backpacks have.
+#ifdef HAS_LCD
+  static LiquidCrystal_I2C* lcd = nullptr;
+#endif
+#ifdef HAS_PRICE_TAG
+  static LiquidCrystal_I2C* lcdPrice = nullptr;
 #endif
 #ifdef HAS_THERMOSTAT
   #include <DHT.h>
@@ -192,12 +191,27 @@ static State             gState;
 static SemaphoreHandle_t gMutex;
 static QueueHandle_t     qIn;    // MQTT -> logic
 static QueueHandle_t     qOut;   // logic -> MQTT
-static QueueHandle_t     qTs;    // latest value -> ThingSpeak (length 1, overwritten)
+#ifdef USE_THINGSPEAK
+#ifdef HAS_PRICE_TAG
+static QueueHandle_t     qTsPrice;   // latest price -> ThingSpeak (length 1)
+#endif
+#ifdef HAS_THERMOSTAT
+static QueueHandle_t     qTsTemp;    // latest temperature -> ThingSpeak (length 1)
+#endif
+#endif
 static TaskHandle_t      hDisplay = nullptr;
 
-static String subs[8];
+static String subs[12];
 static int    subCount = 0;
-static char   statusTopic[96];
+#if defined(HAS_PRICE_TAG)
+static char   priceStatusTopic[96];
+#endif
+#if defined(HAS_THERMOSTAT)
+static char   thermoStatusTopic[96];
+#endif
+#if defined(HAS_LIGHT)
+static char   lightStatusTopic[96];
+#endif
 
 static WiFiClient   wifiClient;
 static PubSubClient mqtt(wifiClient);
@@ -225,32 +239,42 @@ static void enqueueOut(const char* topic, const char* payload, bool retain) {
 static void queueStatus() {
   State s = getState();
   char p[100];
-#if defined(HAS_EPAPER)
+#if defined(HAS_PRICE_TAG)
   snprintf(p, sizeof p, "{\"online\":true,\"price_usd\":%d.%02d}",
            s.priceCents / 100, s.priceCents % 100);
-#elif defined(HAS_THERMOSTAT)
+  enqueueOut(priceStatusTopic, p, true);
+#endif
+#if defined(HAS_THERMOSTAT)
   snprintf(p, sizeof p,
            "{\"online\":true,\"temp_c\":%.1f,\"setpoint_c\":%.1f,\"compressor\":%s}",
            s.tempValid ? s.tempC : 0.0f, s.setpointC, s.compressorOn ? "true" : "false");
-#elif defined(HAS_LIGHT)
-  snprintf(p, sizeof p, "{\"online\":true,\"light\":\"%s\"}", s.lightOn ? "on" : "off");
+  enqueueOut(thermoStatusTopic, p, true);
 #endif
-  enqueueOut(statusTopic, p, true);
+#if defined(HAS_LIGHT)
+  snprintf(p, sizeof p, "{\"online\":true,\"light\":\"%s\"}", s.lightOn ? "on" : "off");
+  enqueueOut(lightStatusTopic, p, true);
+#endif
 }
 
-static void pushToThingSpeak(float v) {
-#ifdef USE_THINGSPEAK
-  xQueueOverwrite(qTs, &v);
+static void pushPriceToThingSpeak(float v) {
+#if defined(USE_THINGSPEAK) && defined(HAS_PRICE_TAG)
+  xQueueOverwrite(qTsPrice, &v);
+#endif
+}
+
+static void pushTempToThingSpeak(float v) {
+#if defined(USE_THINGSPEAK) && defined(HAS_THERMOSTAT)
+  xQueueOverwrite(qTsTemp, &v);
 #endif
 }
 
 // ============================================================================
 // Command handling (device logic)
 // ============================================================================
-#ifdef HAS_EPAPER
+#ifdef HAS_PRICE_TAG
 // "beef", "meat", "product" ... true if the word appears in this node's topic path
 static bool matchesTarget(const String& word) {
-  String path = String(BASE_TOPIC);
+  String path = String(PRICE_BASE_TOPIC);
   path.toLowerCase();
   return path.indexOf("/" + word) >= 0;
 }
@@ -294,7 +318,7 @@ static void applyPriceCommand(String cmd) {
     Serial.printf("[price] now $%d.%02d\n", cents / 100, cents % 100);
     notifyDisplay();
     queueStatus();
-    pushToThingSpeak(cents / 100.0f);
+    pushPriceToThingSpeak(cents / 100.0f);
   }
 }
 #endif
@@ -331,14 +355,33 @@ static void applyLightCommand(String cmd) {
 }
 #endif
 
-static void handleCommand(const char* payload) {
-  Serial.printf("[cmd] \"%s\"\n", payload);
-#if defined(HAS_EPAPER)
+static void handleCommand(const char* topic, const char* payload) {
+  Serial.printf("[cmd] %s: \"%s\"\n", topic, payload);
+#if defined(HAS_PRICE_TAG) && defined(HAS_THERMOSTAT)
+  // Combined node: route by topic first; only the root ancestor topic is ambiguous,
+  // so fall back to the payload prefix there.
+  if (strstr(topic, "/product/") != nullptr) {
+    applyPriceCommand(String(payload));
+  } else if (strstr(topic, "/appliances/") != nullptr) {
+    applyThermostatCommand(String(payload));
+  } else {
+    String c = String(payload);
+    c.trim();
+    c.toLowerCase();
+    if (c.startsWith("setpoint") || c.startsWith("set ")) applyThermostatCommand(String(payload));
+    else applyPriceCommand(String(payload));
+  }
+#elif defined(HAS_PRICE_TAG)
+  (void)topic;
   applyPriceCommand(String(payload));
 #elif defined(HAS_THERMOSTAT)
+  (void)topic;
   applyThermostatCommand(String(payload));
 #elif defined(HAS_LIGHT)
+  (void)topic;
   applyLightCommand(String(payload));
+#else
+  (void)topic;
 #endif
 }
 
@@ -428,7 +471,7 @@ static void deviceTick() {
       // Send temperature to ThingSpeak
       if (now - lastTs >= TS_PERIOD_MS) {
         lastTs = now;
-        pushToThingSpeak(t);
+        pushTempToThingSpeak(t);
       }
 
     } else {
@@ -444,15 +487,46 @@ static void deviceTick() {
 // ============================================================================
 // MQTT plumbing
 // ============================================================================
-static void buildSubscriptions() {
-  String t = BASE_TOPIC;
-  while (subCount < 8) {
-    subs[subCount++] = t + "/cmd";
+static void addTopicTree(const char* base) {
+  String t = base;
+  while (subCount < 12) {
+    String s = t + "/cmd";
+    bool exists = false;
+    for (int i = 0; i < subCount; i++) {
+      if (subs[i] == s) { exists = true; break; }
+    }
+    if (!exists) subs[subCount++] = s;
     int slash = t.lastIndexOf('/');
     if (slash < 0) break;
     t = t.substring(0, slash);
   }
-  snprintf(statusTopic, sizeof statusTopic, "%s/status", BASE_TOPIC);
+}
+
+static void buildSubscriptions() {
+#if defined(HAS_PRICE_TAG)
+  addTopicTree(PRICE_BASE_TOPIC);
+  snprintf(priceStatusTopic, sizeof priceStatusTopic, "%s/status", PRICE_BASE_TOPIC);
+#endif
+#if defined(HAS_THERMOSTAT)
+  addTopicTree(THERMO_BASE_TOPIC);
+  snprintf(thermoStatusTopic, sizeof thermoStatusTopic, "%s/status", THERMO_BASE_TOPIC);
+#endif
+#if defined(HAS_LIGHT)
+  addTopicTree(LIGHT_BASE_TOPIC);
+  snprintf(lightStatusTopic, sizeof lightStatusTopic, "%s/status", LIGHT_BASE_TOPIC);
+#endif
+}
+
+static const char* primaryStatusTopic() {
+#if defined(HAS_THERMOSTAT)
+  return thermoStatusTopic;
+#elif defined(HAS_PRICE_TAG)
+  return priceStatusTopic;
+#elif defined(HAS_LIGHT)
+  return lightStatusTopic;
+#else
+  return "";
+#endif
 }
 
 static void onMqtt(char* topic, byte* data, unsigned int len) {
@@ -468,7 +542,7 @@ static void onMqtt(char* topic, byte* data, unsigned int len) {
 static bool mqttConnect() {
   String cid = String("sm-") + DEVICE_NAME + "-" + String((uint32_t)(esp_random() & 0xFFFF), HEX);
   Serial.printf("[mqtt] connecting as %s ...\n", cid.c_str());
-  if (!mqtt.connect(cid.c_str(), nullptr, nullptr, statusTopic, 0, true, "{\"online\":false}")) {
+  if (!mqtt.connect(cid.c_str(), nullptr, nullptr, primaryStatusTopic(), 0, true, "{\"online\":false}")) {
     Serial.printf("[mqtt] failed, rc=%d\n", mqtt.state());
     return false;
   }
@@ -495,12 +569,12 @@ static void netTask(void*) {
 
   for (;;) {
     if (!mqtt.connected()) {
-#ifdef HAS_EPAPER
+#ifdef HAS_PRICE_TAG
       digitalWrite(PIN_LED, LOW);
 #endif
       if (!mqttConnect()) { vTaskDelay(pdMS_TO_TICKS(3000)); continue; }
     }
-#ifdef HAS_EPAPER
+#ifdef HAS_PRICE_TAG
     digitalWrite(PIN_LED, HIGH);          // status LED: lit = connected to broker
 #endif
     mqtt.loop();
@@ -513,29 +587,108 @@ static void netTask(void*) {
 static void logicTask(void*) {
   for (;;) {
     Msg m;
-    if (xQueueReceive(qIn, &m, pdMS_TO_TICKS(100)) == pdTRUE) handleCommand(m.payload);
+    if (xQueueReceive(qIn, &m, pdMS_TO_TICKS(100)) == pdTRUE) handleCommand(m.topic, m.payload);
     deviceTick();
   }
 }
 
-#if defined(HAS_EPAPER) || defined(HAS_LCD)
-static void displayTask(void*) {
-#ifdef HAS_EPAPER
-  einkInit();                             // eink.ino
-  bool first = true;
+#ifdef HAS_PRICE_TAG
+static void showPriceOnLcd(int priceCents, int baseCents) {
+  char price[12], line[24], row[17];
+  snprintf(price, sizeof price, "$%d.%02d", priceCents / 100, priceCents % 100);
+  int labelWidth = 16 - (int)strlen(price) - 1;
+  if (labelWidth < 1) labelWidth = 1;
+  snprintf(line, sizeof line, "%-*.*s %s", labelWidth, labelWidth, TAG_LABEL, price);
+  snprintf(row, sizeof row, "%-16.16s", line);
+  lcdPrice->setCursor(0, 0);
+  lcdPrice->print(row);
+
+  if (priceCents != baseCents) {
+    snprintf(line, sizeof line, "was $%d.%02d", baseCents / 100, baseCents % 100);
+  } else {
+    line[0] = '\0';
+  }
+  snprintf(row, sizeof row, "%-16.16s", line);
+  lcdPrice->setCursor(0, 1);
+  lcdPrice->print(row);
+}
 #endif
-#ifdef HAS_LCD
+
+#if defined(HAS_LCD) || defined(HAS_PRICE_TAG)
+static int i2cScan(uint8_t* found, int maxFound) {
+  int n = 0;
+  for (uint8_t addr = 0x08; addr < 0x78; addr++) {
+    Wire.beginTransmission(addr);
+    if (Wire.endTransmission() == 0) {
+      if (n < maxFound) found[n] = addr;
+      n++;
+      Serial.printf("[i2c] found device @ 0x%02X\n", addr);
+    }
+  }
+  return n > maxFound ? maxFound : n;
+}
+
+static bool i2cHas(const uint8_t* found, int n, uint8_t addr) {
+  for (int i = 0; i < n; i++) if (found[i] == addr) return true;
+  return false;
+}
+
+static void displayTask(void*) {
   Wire.begin(LCD_SDA, LCD_SCL);
-  lcd.init();
-  lcd.backlight();
+  delay(50);
+
+  uint8_t found[8];
+  int foundCount = i2cScan(found, 8);
+  if (foundCount == 0) {
+    Serial.println("[i2c] no I2C devices found - check wiring/address jumpers");
+  }
+
+#if defined(HAS_LCD) && defined(HAS_PRICE_TAG)
+  uint8_t tempAddr = 0, priceAddr = 0;
+  if (i2cHas(found, foundCount, LCD_TEMP_ADDR)) tempAddr = LCD_TEMP_ADDR;
+  if (LCD_PRICE_ADDR != tempAddr && i2cHas(found, foundCount, LCD_PRICE_ADDR))
+    priceAddr = LCD_PRICE_ADDR;
+  for (int i = 0; i < foundCount; i++) {
+    if (!tempAddr) tempAddr = found[i];
+    else if (!priceAddr && found[i] != tempAddr) priceAddr = found[i];
+  }
+  if (!tempAddr) tempAddr = LCD_TEMP_ADDR;
+  if (!priceAddr) priceAddr = LCD_PRICE_ADDR;
+  if (tempAddr == priceAddr) priceAddr = (tempAddr == 0x27) ? 0x3F : 0x27;
+#elif defined(HAS_PRICE_TAG)
+  uint8_t priceAddr = 0;
+  if (i2cHas(found, foundCount, LCD_PRICE_ADDR)) priceAddr = LCD_PRICE_ADDR;
+  else if (i2cHas(found, foundCount, LCD_TEMP_ADDR)) priceAddr = LCD_TEMP_ADDR;
+  else if (foundCount > 0) priceAddr = found[0];
+  else priceAddr = LCD_PRICE_ADDR;
+#elif defined(HAS_LCD)
+  uint8_t tempAddr = 0;
+  if (i2cHas(found, foundCount, LCD_TEMP_ADDR)) tempAddr = LCD_TEMP_ADDR;
+  else if (i2cHas(found, foundCount, LCD_PRICE_ADDR)) tempAddr = LCD_PRICE_ADDR;
+  else if (foundCount > 0) tempAddr = found[0];
+  else tempAddr = LCD_TEMP_ADDR;
+#endif
+
+#ifdef HAS_LCD
+  lcd = new LiquidCrystal_I2C(tempAddr, 16, 2);
+  lcd->init();
+  lcd->backlight();
+  Serial.printf("[lcd] temp display @ 0x%02X\n", tempAddr);
+#endif
+#ifdef HAS_PRICE_TAG
+  lcdPrice = new LiquidCrystal_I2C(priceAddr, 16, 2);
+  lcdPrice->init();
+  lcdPrice->backlight();
+  Serial.printf("[lcd] price display @ 0x%02X\n", priceAddr);
+  bool first = true;
 #endif
   for (;;) {
     uint32_t n = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));
     State s = getState();
-#ifdef HAS_EPAPER
-    if (first || n > 0) {                 // e-ink is slow: redraw only when the price changed
+#ifdef HAS_PRICE_TAG
+    if (first || n > 0) {                 // redraw price only when it changed
       first = false;
-      einkShowPrice(TAG_LABEL, s.priceCents, s.baseCents);   // eink.ino
+      showPriceOnLcd(s.priceCents, s.baseCents);
     }
 #endif
 #ifdef HAS_LCD
@@ -544,9 +697,9 @@ static void displayTask(void*) {
     else             snprintf(l0, sizeof l0, "Temp:   --.- C");
     snprintf(l1, sizeof l1, "Set:%5.1f %s", s.setpointC, s.compressorOn ? "COOL" : "IDLE");
     snprintf(row, sizeof row, "%-16s", l0);
-    lcd.setCursor(0, 0); lcd.print(row);
+    lcd->setCursor(0, 0); lcd->print(row);
     snprintf(row, sizeof row, "%-16s", l1);
-    lcd.setCursor(0, 1); lcd.print(row);
+    lcd->setCursor(0, 1); lcd->print(row);
 #endif
     (void)n; (void)s;
   }
@@ -554,23 +707,45 @@ static void displayTask(void*) {
 #endif
 
 #ifdef USE_THINGSPEAK
-static void tsTask(void*) {
+struct TsConfig {
+  QueueHandle_t queue;
+  const char* apiKey;
+  int field;
+  int slot;
+  const char* label;
+};
+
+#ifdef HAS_PRICE_TAG
+static TsConfig tsCfgPrice;
+#endif
+#ifdef HAS_THERMOSTAT
+static TsConfig tsCfgTemp;
+#endif
+
+static void tsTask(void* arg) {
+  TsConfig* cfg = (TsConfig*)arg;
   float v;
   for (;;) {
-    xQueuePeek(qTs, &v, portMAX_DELAY);             // wait for a value (leave it in the queue)
-    vTaskDelay(pdMS_TO_TICKS((uint32_t)TS_SLOT * TS_MIN_GAP_MS));   // stagger nodes sharing a channel
-    xQueueReceive(qTs, &v, 0);                      // take the NEWEST value after the wait
-    if (TS_API_KEY[0] == 0) { Serial.println("[ts] API key empty, skipping"); continue; }
+    xQueuePeek(cfg->queue, &v, portMAX_DELAY);       // wait for a value (leave it in the queue)
+    if (cfg->slot > 0) {
+      vTaskDelay(pdMS_TO_TICKS((uint32_t)cfg->slot * TS_MIN_GAP_MS));  // stagger nodes sharing a channel
+    }
+    xQueueReceive(cfg->queue, &v, 0);                // take the NEWEST value after the wait
+    if (cfg->apiKey[0] == 0) {
+      Serial.printf("[ts:%s] API key empty, skipping\n", cfg->label);
+      continue;
+    }
     while (WiFi.status() != WL_CONNECTED) vTaskDelay(pdMS_TO_TICKS(500));
     HTTPClient http;
     http.begin(TS_URL);
     http.addHeader("Content-Type", "application/x-www-form-urlencoded");
-    String body = String("api_key=") + TS_API_KEY + "&field" + TS_FIELD + "=" + String(v, 2);
+    String body = String("api_key=") + cfg->apiKey + "&field" + cfg->field + "=" + String(v, 2);
     int code = http.POST(body);
-    Serial.printf("[ts] POST %s -> HTTP %d, entry id: %s\n", body.c_str(), code,
+    Serial.printf("[ts:%s] POST field%d -> HTTP %d, entry id: %s\n",
+                  cfg->label, cfg->field, code,
                   code > 0 ? http.getString().c_str() : "-");   // "0" = rejected (rate limit)
     http.end();
-    vTaskDelay(pdMS_TO_TICKS(TS_MIN_GAP_MS));       // newer values overwrite the queue meanwhile
+    vTaskDelay(pdMS_TO_TICKS(TS_MIN_GAP_MS));         // newer values overwrite the queue meanwhile
   }
 }
 #endif
@@ -580,7 +755,16 @@ static void tsTask(void*) {
 // ============================================================================
 void setup() {
   Serial.begin(115200);
-  Serial.printf("\n=== supermarket node: %s (%s) ===\n", DEVICE_NAME, BASE_TOPIC);
+  Serial.printf("\n=== supermarket node: %s ===\n", DEVICE_NAME);
+#if defined(HAS_PRICE_TAG)
+  Serial.printf("[cfg] price topic: %s\n", PRICE_BASE_TOPIC);
+#endif
+#if defined(HAS_THERMOSTAT)
+  Serial.printf("[cfg] thermostat topic: %s\n", THERMO_BASE_TOPIC);
+#endif
+#if defined(HAS_PRICE_TAG) || defined(HAS_LCD)
+  Serial.printf("[cfg] LCD I2C SDA=%d SCL=%d (addresses auto-detected)\n", LCD_SDA, LCD_SCL);
+#endif
 
   gMutex = xSemaphoreCreateMutex();
   memset(&gState, 0, sizeof gState);
@@ -593,9 +777,6 @@ void setup() {
 
   qIn  = xQueueCreate(8, sizeof(Msg));
   qOut = xQueueCreate(8, sizeof(Msg));
-#ifdef USE_THINGSPEAK
-  qTs  = xQueueCreate(1, sizeof(float));
-#endif
 
   pinMode(PIN_LED, OUTPUT);
   digitalWrite(PIN_LED, LOW);
@@ -612,15 +793,24 @@ void setup() {
 
   xTaskCreate(netTask,   "net",   6144, nullptr, 3, nullptr);
   xTaskCreate(logicTask, "logic", 4096, nullptr, 2, nullptr);
-#if defined(HAS_EPAPER) || defined(HAS_LCD)
+#if defined(HAS_LCD) || defined(HAS_PRICE_TAG)
   xTaskCreate(displayTask, "disp", 8192, nullptr, 1, &hDisplay);
 #endif
 #ifdef USE_THINGSPEAK
-  xTaskCreate(tsTask,    "ts",    6144, nullptr, 1, nullptr);
+#ifdef HAS_PRICE_TAG
+  qTsPrice = xQueueCreate(1, sizeof(float));
+  tsCfgPrice = { qTsPrice, PRICE_TS_KEY, PRICE_TS_FIELD, PRICE_TS_SLOT, "price" };
+  xTaskCreate(tsTask, "ts_price", 6144, &tsCfgPrice, 1, nullptr);
+#endif
+#ifdef HAS_THERMOSTAT
+  qTsTemp = xQueueCreate(1, sizeof(float));
+  tsCfgTemp = { qTsTemp, TEMP_TS_KEY, TEMP_TS_FIELD, TEMP_TS_SLOT, "temp" };
+  xTaskCreate(tsTask, "ts_temp", 6144, &tsCfgTemp, 1, nullptr);
+#endif
 #endif
 
-#ifdef HAS_EPAPER
-  pushToThingSpeak(DEFAULT_PRICE_CENTS / 100.0f);            // report the default price once
+#ifdef HAS_PRICE_TAG
+  pushPriceToThingSpeak(DEFAULT_PRICE_CENTS / 100.0f);       // report the default price once
 #endif
 }
 
