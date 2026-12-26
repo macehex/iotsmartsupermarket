@@ -5,7 +5,7 @@ I2CLcd::I2CLcd(TwoWire& wire, uint8_t addr, uint8_t cols, uint8_t rows)
       _addr(addr),
       _cols(cols),
       _rows(rows),
-      _backlightval(LCD_BACKLIGHT),
+      _backlightval(LCD_NOBACKLIGHT),
       _displayfunction(LCD_4BITMODE | LCD_1LINE | LCD_5x8DOTS) {}
 
 void I2CLcd::init() {
@@ -14,9 +14,11 @@ void I2CLcd::init() {
 
   delay(50);
 
-  // RS and R/W low, backlight on
+  // RS and R/W low, backlight off during init (same as LiquidCrystal_I2C).
+  // Some PCF8574/HD44780 clones need a full second after power-on before
+  // accepting the 4-bit init sequence, otherwise they stay blank.
   expanderWrite(_backlightval);
-  delay(10);
+  delay(1000);
 
   // HD44780 4-bit initialization sequence
   write4bits(0x30);
