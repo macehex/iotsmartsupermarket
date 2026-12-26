@@ -8,8 +8,8 @@ This project has two parts:
 Default device type is `DEV_COMBO`:
 
 - Thermostat logic (DHT22 + relay) running together with price-tag logic
-- **LCD1 (I2C `0x27`)** — temperature / setpoint
-- **LCD2 (I2C `0x3F`)** — product price tag
+- **Temp LCD (I2C `0x27`)** — temperature / setpoint, on a separate I2C bus (`SDA=D21`, `SCL=D22`, `Wire1`)
+- **Price LCD (I2C `0x27`)** — product price tag, on the main I2C bus (`SDA=D18`, `SCL=D19`, `Wire`)
 - Existing MQTT config (`broker.hivemq.com`, `20236043supermarket/#`) is unchanged
 
 ---
@@ -18,14 +18,14 @@ Default device type is `DEV_COMBO`:
 
 | Component | Pin / wire | ESP32 pin |
 |---|---|---|
-| **LCD 1 — temperature** (I2C `0x27`) | GND | GND |
+| **Temp LCD** (I2C `0x27`) | GND | GND |
+| | VCC | VIN / 5V |
+| | SDA | **D21** |
+| | SCL | **D22** |
+| **Price LCD** (I2C `0x27`) | GND | GND |
 | | VCC | VIN / 5V |
 | | SDA | **D18** |
 | | SCL | **D19** |
-| **LCD 2 — price tag** (I2C `0x3F`) | GND | GND |
-| | VCC | VIN / 5V |
-| | SDA | **D18** (shared with LCD1) |
-| | SCL | **D19** (shared with LCD1) |
 | **DHT22** | VCC / + | 3V3 |
 | | DATA / out / SDA | **D13** |
 | | GND / - | GND |
@@ -42,11 +42,12 @@ Default device type is `DEV_COMBO`:
 
 ### Physical wiring notes
 
-- Both LCDs share the same two I2C wires (`SDA=D18`, `SCL=D19`) in parallel. They must have **different I2C addresses** if you use both at the same time (`DEV_COMBO`).
-  - The firmware scans the I2C bus at boot and auto-detects the LCD address, so either the common `0x27` (PCF8574) or `0x3F` (PCF8574A) works for a single-LCD node like `DEV_PRICE_TAG`.
-  - It prefers `LCD_TEMP_ADDR` (`0x27`) for the temperature LCD and `LCD_PRICE_ADDR` (`0x3F`) for the price LCD defined in `include/device_config.h`. If only one of those is present, it is used automatically.
-  - For `DEV_COMBO` with two LCDs, make sure the backpacks have different addresses — change the A0/A1/A2 solder jumpers on one backpack (or set `LCD_TEMP_ADDR` / `LCD_PRICE_ADDR` to match). Two displays on the same address cannot both work on one bus.
-  - Check the Serial Monitor at boot: it prints `[i2c] found device @ 0x..` and `[lcd] price display @ 0x..`. No `[i2c] found` lines means wiring/power is the problem, not the address.
+- In `DEV_COMBO` each LCD has its **own I2C bus**, so both backpacks can keep their default `0x27` address without changing any solder jumpers.
+  - Price LCD: `SDA=D18`, `SCL=D19` (hardware `Wire` bus).
+  - Temp LCD: `SDA=D21`, `SCL=D22` (hardware `Wire1` bus).
+  - Single-LCD nodes (`DEV_PRICE_TAG`, `DEV_FRIDGE`, `DEV_FREEZER`) use `SDA=D18`, `SCL=D19` only.
+  - The firmware scans each bus at boot and auto-detects the address (`0x27` or `0x3F` both work). Log lines look like `[i2c:price] found device @ 0x27` and `[i2c:temp] found device @ 0x27`; missing devices mean wiring/power, not address.
+- If you have a single-bus two-LCD wiring (both on D18/D19), they must use different addresses — change the A0/A1/A2 solder jumpers on one backpack.
 - **5V caution:** many LCD I2C backpacks pull SDA/SCL up to 5V, but ESP32 GPIOs are 3.3V-only. Power the backpacks from 3.3V if they work reliably, or use a bidirectional level shifter for D18/D19.
 - DHT22 bare sensor: add a **10kΩ pull-up** from DATA to 3V3. Many DHT22 modules already include it.
 - Relay: firmware uses **active HIGH** (`D25 HIGH` = compressor ON). Use a 3.3V-compatible relay module if possible; some 5V relay boards do not trigger reliably from 3.3V logic.
@@ -67,9 +68,9 @@ Edit `include/device_config.h`:
 Options:
 
 - `DEV_COMBO` — thermostat + price tag on two LCDs (default)
-- `DEV_PRICE_TAG` — price tag only, shown on the price LCD (auto-detected; prefers `0x3F`, falls back to `0x27`)
-- `DEV_FRIDGE` — fridge thermostat, shown on the temp LCD (auto-detected; prefers `0x27`)
-- `DEV_FREEZER` — freezer thermostat, shown on the temp LCD (auto-detected; prefers `0x27`)
+- `DEV_PRICE_TAG` — price tag only, shown on the price LCD (`D18/D19`, auto-detected address)
+- `DEV_FRIDGE` — fridge thermostat, shown on the temp LCD (`D18/D19`, auto-detected address)
+- `DEV_FREEZER` — freezer thermostat, shown on the temp LCD (`D18/D19`, auto-detected address)
 - `DEV_LIGHT` — light control node
 
 For combo mode, choose the product with `PRODUCT_TYPE`:

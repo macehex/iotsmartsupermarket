@@ -133,8 +133,10 @@ static const char TEMP_TS_KEY[] = "BNCGDVZ683SCIH65";
 #define PIN_BUTTON    27     // price reset (to GND, internal pull-up)
 #define PIN_RELAY     25     // compressor relay
 #define PIN_DHT       13
-#define LCD_SDA       18     // shared I2C bus for both LCD1602 displays
+#define LCD_SDA       18     // price LCD I2C bus (also temp LCD for single-bus nodes)
 #define LCD_SCL       19
+#define PIN_LCD_TEMP_SDA 21  // second I2C bus for the temp LCD on DEV_COMBO (Wire1)
+#define PIN_LCD_TEMP_SCL 22
 #define RELAY_ACTIVE_HIGH true
 #define HYST_C        1.0f   // thermostat: ON above setpoint+HYST, OFF below setpoint-HYST
 #define STATUS_PERIOD_MS 15000
@@ -142,20 +144,36 @@ static const char TEMP_TS_KEY[] = "BNCGDVZ683SCIH65";
 // ============================================================================
 // Device-specific libraries
 // ============================================================================
-// Two I2C LCD1602 displays share SDA=18 / SCL=19:
-//   lcd      (0x27) = temperature / setpoint (unchanged logic)
-//   lcdPrice (0x3F) = product price tag (replaces the e-paper)
+// Two I2C LCD1602 displays. On DEV_COMBO they are on SEPARATE I2C buses so
+// both backpacks can keep their default 0x27 address:
+//   lcd      = temperature / setpoint on Wire1 (SDA=21, SCL=22)
+//   lcdPrice = product price tag on Wire (SDA=18, SCL=19)
+// Single-display nodes keep using Wire (SDA=18, SCL=19).
 #if defined(HAS_LCD) || defined(HAS_PRICE_TAG)
   #include <Wire.h>
-  #include <LiquidCrystal_I2C.h>
+  #include "i2c_lcd.h"
+#endif
+#if defined(HAS_PRICE_TAG)
+  #define LCD_PRICE_BUS Wire
+  #define LCD_PRICE_SDA LCD_SDA
+  #define LCD_PRICE_SCL LCD_SCL
+#endif
+#if defined(HAS_LCD) && defined(HAS_PRICE_TAG)
+  #define LCD_TEMP_BUS Wire1
+  #define LCD_TEMP_SDA PIN_LCD_TEMP_SDA
+  #define LCD_TEMP_SCL PIN_LCD_TEMP_SCL
+#elif defined(HAS_LCD)
+  #define LCD_TEMP_BUS Wire
+  #define LCD_TEMP_SDA LCD_SDA
+  #define LCD_TEMP_SCL LCD_SCL
 #endif
 // LCD objects are created at runtime in displayTask() after an I2C bus scan,
 // so the firmware works with whatever addresses the real backpacks have.
 #ifdef HAS_LCD
-  static LiquidCrystal_I2C* lcd = nullptr;
+  static I2CLcd* lcd = nullptr;
 #endif
 #ifdef HAS_PRICE_TAG
-  static LiquidCrystal_I2C* lcdPrice = nullptr;
+  static I2CLcd* lcdPrice = nullptr;
 #endif
 #ifdef HAS_THERMOSTAT
   #include <DHT.h>
@@ -615,15 +633,18 @@ static void showPriceOnLcd(int priceCents, int baseCents) {
 #endif
 
 #if defined(HAS_LCD) || defined(HAS_PRICE_TAG)
-static int i2cScan(uint8_t* found, int maxFound) {
+static int i2cScan(TwoWire& bus, const char* label, uint8_t* found, int maxFound) {
   int n = 0;
   for (uint8_t addr = 0x08; addr < 0x78; addr++) {
-    Wire.beginTransmission(addr);
-    if (Wire.endTransmission() == 0) {
+    bus.beginTransmission(addr);
+    if (bus.endTransmission() == 0) {
       if (n < maxFound) found[n] = addr;
       n++;
-      Serial.printf("[i2c] found device @ 0x%02X\n", addr);
+      Serial.printf("[i2c:%s] found device @ 0x%02X\n", label, addr);
     }
+  }
+  if (n == 0) {
+    Serial.printf("[i2c:%s] no devices found - check wiring/power\n", label);
   }
   return n > maxFound ? maxFound : n;
 }
@@ -633,53 +654,54 @@ static bool i2cHas(const uint8_t* found, int n, uint8_t addr) {
   return false;
 }
 
+static uint8_t pickI2cAddress(const uint8_t* found, int n,
+                              uint8_t preferred, uint8_t fallback) {
+  if (i2cHas(found, n, preferred)) return preferred;
+  if (i2cHas(found, n, fallback)) return fallback;
+  if (n > 0) return found[0];
+  return preferred;
+}
+
 static void displayTask(void*) {
-  Wire.begin(LCD_SDA, LCD_SCL);
+#ifdef HAS_PRICE_TAG
+  LCD_PRICE_BUS.begin(LCD_PRICE_SDA, LCD_PRICE_SCL);
+#endif
+#ifdef HAS_LCD
+  LCD_TEMP_BUS.begin(LCD_TEMP_SDA, LCD_TEMP_SCL);
+#endif
   delay(50);
 
   uint8_t found[8];
-  int foundCount = i2cScan(found, 8);
-  if (foundCount == 0) {
-    Serial.println("[i2c] no I2C devices found - check wiring/address jumpers");
-  }
-
+  int foundCount;
 #if defined(HAS_LCD) && defined(HAS_PRICE_TAG)
-  uint8_t tempAddr = 0, priceAddr = 0;
-  if (i2cHas(found, foundCount, LCD_TEMP_ADDR)) tempAddr = LCD_TEMP_ADDR;
-  if (LCD_PRICE_ADDR != tempAddr && i2cHas(found, foundCount, LCD_PRICE_ADDR))
-    priceAddr = LCD_PRICE_ADDR;
-  for (int i = 0; i < foundCount; i++) {
-    if (!tempAddr) tempAddr = found[i];
-    else if (!priceAddr && found[i] != tempAddr) priceAddr = found[i];
-  }
-  if (!tempAddr) tempAddr = LCD_TEMP_ADDR;
-  if (!priceAddr) priceAddr = LCD_PRICE_ADDR;
-  if (tempAddr == priceAddr) priceAddr = (tempAddr == 0x27) ? 0x3F : 0x27;
+  foundCount = i2cScan(LCD_PRICE_BUS, "price", found, 8);
+  uint8_t priceAddr = pickI2cAddress(found, foundCount, LCD_PRICE_ADDR, LCD_TEMP_ADDR);
+  foundCount = i2cScan(LCD_TEMP_BUS, "temp", found, 8);
+  uint8_t tempAddr = pickI2cAddress(found, foundCount, LCD_TEMP_ADDR, LCD_PRICE_ADDR);
 #elif defined(HAS_PRICE_TAG)
-  uint8_t priceAddr = 0;
-  if (i2cHas(found, foundCount, LCD_PRICE_ADDR)) priceAddr = LCD_PRICE_ADDR;
-  else if (i2cHas(found, foundCount, LCD_TEMP_ADDR)) priceAddr = LCD_TEMP_ADDR;
-  else if (foundCount > 0) priceAddr = found[0];
-  else priceAddr = LCD_PRICE_ADDR;
+  foundCount = i2cScan(LCD_PRICE_BUS, "price", found, 8);
+  uint8_t priceAddr = pickI2cAddress(found, foundCount, LCD_PRICE_ADDR, LCD_TEMP_ADDR);
 #elif defined(HAS_LCD)
-  uint8_t tempAddr = 0;
-  if (i2cHas(found, foundCount, LCD_TEMP_ADDR)) tempAddr = LCD_TEMP_ADDR;
-  else if (i2cHas(found, foundCount, LCD_PRICE_ADDR)) tempAddr = LCD_PRICE_ADDR;
-  else if (foundCount > 0) tempAddr = found[0];
-  else tempAddr = LCD_TEMP_ADDR;
+  foundCount = i2cScan(LCD_TEMP_BUS, "temp", found, 8);
+  uint8_t tempAddr = pickI2cAddress(found, foundCount, LCD_TEMP_ADDR, LCD_PRICE_ADDR);
+#else
+  foundCount = 0;
 #endif
+  (void)foundCount;
 
 #ifdef HAS_LCD
-  lcd = new LiquidCrystal_I2C(tempAddr, 16, 2);
+  lcd = new I2CLcd(LCD_TEMP_BUS, tempAddr, 16, 2);
   lcd->init();
   lcd->backlight();
-  Serial.printf("[lcd] temp display @ 0x%02X\n", tempAddr);
+  Serial.printf("[lcd] temp display @ 0x%02X (SDA=%d SCL=%d)\n",
+                tempAddr, LCD_TEMP_SDA, LCD_TEMP_SCL);
 #endif
 #ifdef HAS_PRICE_TAG
-  lcdPrice = new LiquidCrystal_I2C(priceAddr, 16, 2);
+  lcdPrice = new I2CLcd(LCD_PRICE_BUS, priceAddr, 16, 2);
   lcdPrice->init();
   lcdPrice->backlight();
-  Serial.printf("[lcd] price display @ 0x%02X\n", priceAddr);
+  Serial.printf("[lcd] price display @ 0x%02X (SDA=%d SCL=%d)\n",
+                priceAddr, LCD_PRICE_SDA, LCD_PRICE_SCL);
   bool first = true;
 #endif
   for (;;) {
@@ -762,8 +784,11 @@ void setup() {
 #if defined(HAS_THERMOSTAT)
   Serial.printf("[cfg] thermostat topic: %s\n", THERMO_BASE_TOPIC);
 #endif
-#if defined(HAS_PRICE_TAG) || defined(HAS_LCD)
-  Serial.printf("[cfg] LCD I2C SDA=%d SCL=%d (addresses auto-detected)\n", LCD_SDA, LCD_SCL);
+#if defined(HAS_PRICE_TAG)
+  Serial.printf("[cfg] LCD price: SDA=%d SCL=%d\n", LCD_PRICE_SDA, LCD_PRICE_SCL);
+#endif
+#if defined(HAS_LCD)
+  Serial.printf("[cfg] LCD temp:  SDA=%d SCL=%d\n", LCD_TEMP_SDA, LCD_TEMP_SCL);
 #endif
 
   gMutex = xSemaphoreCreateMutex();

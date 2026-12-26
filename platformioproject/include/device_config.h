@@ -13,9 +13,9 @@
 #define PROD_CARROTS    4
 
 // DEV_COMBO runs thermostat + price tag together on one ESP32:
-//   LCD1 (0x27) = temperature / setpoint (same layout and pins as fridge)
-//   LCD2 (0x3F) = product price tag (same Pins, shared I2C bus)
-#define DEVICE_TYPE  DEV_PRICE_TAG
+//   temp LCD  = temperature / setpoint on Wire1 (SDA=21, SCL=22, default 0x27)
+//   price LCD = product price tag on Wire (SDA=18, SCL=19, default 0x27)
+#define DEVICE_TYPE  DEV_COMBO
 #define PRODUCT_TYPE PROD_CHICKEN
 
 #if DEVICE_TYPE == DEV_PRICE_TAG
@@ -38,9 +38,9 @@
     #error "Unknown DEVICE_TYPE"
 #endif
 
-// Two LCD1602 displays share the same I2C bus (SDA=D18, SCL=D19).
-// The temperature display keeps its original address 0x27.
+// Preferred LCD addresses (detected automatically at boot). Each LCD has its
+// own I2C bus in DEV_COMBO, so both can safely use 0x27.
 #define LCD_TEMP_ADDR  0x27
-#define LCD_PRICE_ADDR 0x3F
+#define LCD_PRICE_ADDR 0x27
 
 #endif
