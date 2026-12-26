@@ -103,7 +103,8 @@
 // ============================================================================
 #define WIFI_SSID      "Hust Local"
 #define WIFI_PASS      "frenchisbad"
-#define WIFI_CHANNEL   6
+// uncomment for simulation on wokwi
+// #define WIFI_CHANNEL   6
 
 #define MQTT_HOST      "broker.hivemq.com"
 #define MQTT_PORT      1883
@@ -577,10 +578,26 @@ static bool mqttConnect() {
 // ============================================================================
 static void netTask(void*) {
   WiFi.mode(WIFI_STA);
-  WiFi.begin(WIFI_SSID, WIFI_PASS, WIFI_CHANNEL);
-  while (WiFi.status() != WL_CONNECTED) vTaskDelay(pdMS_TO_TICKS(200));
-  Serial.printf("[wifi] connected, IP %s\n", WiFi.localIP().toString().c_str());
+  // WiFi.begin(WIFI_SSID, WIFI_PASS, WIFI_CHANNEL);
+    WiFi.begin(WIFI_SSID, WIFI_PASS);
 
+  while (WiFi.status() != WL_CONNECTED) vTaskDelay(pdMS_TO_TICKS(200));
+  Serial.printf("[wifi] connected, IP %s GW %s DNS %s\n",
+                WiFi.localIP().toString().c_str(),
+                WiFi.gatewayIP().toString().c_str(),
+                WiFi.dnsIP().toString().c_str());
+  {
+    IPAddress ip;
+    if (WiFi.hostByName(MQTT_HOST, ip))
+      Serial.printf("[mqtt] %s resolves to %s\n", MQTT_HOST, ip.toString().c_str());
+    else
+      Serial.printf("[mqtt] DNS lookup failed for %s\n", MQTT_HOST);
+  }
+
+  // Mobile hotspot/campus NAT can take >3s to complete TCP connect; the
+  // default WiFiClient timeout is only 3s, which caused MQTT rc=-2 failures.
+  wifiClient.setTimeout(10);          // seconds
+  mqtt.setSocketTimeout(10);          // seconds
   mqtt.setServer(MQTT_HOST, MQTT_PORT);
   mqtt.setCallback(onMqtt);
   mqtt.setBufferSize(512);
@@ -759,6 +776,8 @@ static void tsTask(void* arg) {
     }
     while (WiFi.status() != WL_CONNECTED) vTaskDelay(pdMS_TO_TICKS(500));
     HTTPClient http;
+    http.setConnectTimeout(15000);
+    http.setTimeout(15000);
     http.begin(TS_URL);
     http.addHeader("Content-Type", "application/x-www-form-urlencoded");
     String body = String("api_key=") + cfg->apiKey + "&field" + cfg->field + "=" + String(v, 2);
